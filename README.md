@@ -48,6 +48,13 @@ feature.
   steps, Unanswered questions), each expanding to a full list on click.
   Coming up and Next steps read every module, finding the due date and
   next step the same way the Dashboard does.
+- **Check in** (Home) — lists open records past their date or gone quiet,
+  each with buttons: Done, New next step, New date, Still waiting, Open.
+  Quick changes show an Undo note. No browser pop-ups, so Claude in
+  Chrome's sidebar can work through it with you.
+- **Done** — table and Dated / scheduled modules have Done / Reopen on each
+  row and in the record box. Done records stay in the module (faded, at
+  the bottom, deletable there) and drop off Home and the Dashboard's lists.
 - **Schema editing** — editing a module's fields after records already
   exist in it follows a confirm-then-refuse pattern: a field deletion or
   type change that would lose or corrupt data asks for confirmation or is

@@ -225,6 +225,30 @@ button:focus-visible, [role="button"]:focus-visible{outline:2px solid var(--acce
 .btn-danger{background:var(--danger-soft);color:var(--danger);border:1px solid transparent;}
 .btn-danger:hover{border-color:var(--danger);}
 .btn-text{background:none;border:none;color:var(--ink-dim);font-size:13px;padding:6px 8px;}
+.btn-sm{padding:5px 10px;font-size:12px;border-radius:7px;}
+
+/* Done records: kept in their module, faded, at the bottom of the table. */
+table.record-table tr.row-done td:not(.actions){color:var(--ink-faint);}
+table.record-table tr.row-done td:first-child{text-decoration:line-through;text-decoration-color:var(--line-strong);}
+.done-chip{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:var(--surface-sunk);border:1px solid var(--line);font-size:10.5px;color:var(--ink-dim);text-decoration:none;vertical-align:1px;}
+
+/* Check in (Home): each row has its own buttons and, when asked, a small
+   inline form — no pop-up dialogs, so it works the same with Claude in
+   the browser sidebar. */
+.checkin-row{padding:10px 2px;border-bottom:1px solid var(--line);}
+.checkin-row:last-child{border-bottom:none;}
+.checkin-why{font-size:11.5px;color:var(--ink-dim);margin-top:2px;}
+.checkin-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
+.checkin-form{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center;}
+.checkin-form input{flex:1;min-width:160px;border:1px solid var(--line-strong);border-radius:7px;padding:6px 9px;background:var(--surface);color:var(--ink);font-size:13px;}
+.checkin-form input[type=date]{flex:0 0 auto;min-width:0;}
+
+/* Small "Marked done — Undo" note at the bottom of the screen. */
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;
+  background:var(--ink);color:#fff;border-radius:10px;padding:10px 12px 10px 16px;font-size:13px;display:flex;align-items:center;gap:12px;
+  box-shadow:0 10px 30px rgba(0,0,0,0.25);transition:opacity .15s, transform .15s;z-index:200;max-width:calc(100vw - 32px);}
+.toast.show{opacity:1;transform:translateX(-50%);pointer-events:auto;}
+.toast .btn-text{color:#fff;font-weight:600;text-decoration:underline;}
 .btn-text:hover{color:var(--accent-ink);}
 .btn[disabled]{opacity:0.5;cursor:not-allowed;}
 
@@ -743,7 +767,7 @@ function render(){
   // Going to a different page starts at its top; re-rendering the same
   // page (ticking a box, opening a card) keeps your place.
   const viewKey = state.view.type + ':' + (state.view.moduleId || '');
-  if (lastViewKey !== null && viewKey !== lastViewKey){ window.scrollTo(0, 0); mainArea.scrollTop = 0; }
+  if (lastViewKey !== null && viewKey !== lastViewKey){ window.scrollTo(0, 0); mainArea.scrollTop = 0; checkInEditing = null; }
   lastViewKey = viewKey;
 }
 
@@ -792,6 +816,7 @@ function renderHome(){
 
   const cards = el('div', 'cards');
   cards.appendChild(renderQuickCaptureCard());
+  cards.appendChild(renderCheckInCard());
   cards.appendChild(renderComingUpCard());
   cards.appendChild(renderNextStepsCard());
   cards.appendChild(renderUnansweredCard());
@@ -920,6 +945,205 @@ function collapsibleCard(key, title, countText, previewText, bodyRenderer, openS
   bodyRenderer(body);
   card.appendChild(body);
   return card;
+}
+
+/* ---------- Done, notes history, undo ----------
+   Table and Dated / scheduled modules can mark a record done. Done records
+   stay in their module (faded, at the bottom, deletable from there) and drop
+   off Home, the Dashboard's lists and Check in. Stored as rec.fields.done,
+   the same flag checklist modules already use, plus rec.doneAt. */
+function canMarkDone(mod){ return mod.shape === 'table' || mod.shape === 'event'; }
+function setDone(rec, done){
+  if (done){ rec.fields.done = true; rec.doneAt = Date.now(); }
+  else { delete rec.fields.done; delete rec.doneAt; }
+  rec.updatedAt = Date.now();
+}
+/* Add a dated line to the end of a record's notes ("Nov 28, 2026 — …"). */
+function addNoteLine(rec, text){
+  const line = formatDate(localIsoDate(new Date())) + ' — ' + text;
+  rec.notes = (rec.notes ? String(rec.notes).replace(/\s+$/, '') + '\n' : '') + line;
+}
+/* Snapshot a record so a quick change can be undone. */
+function recordSnapshot(rec){
+  return JSON.stringify({ fields: rec.fields, notes: rec.notes, updatedAt: rec.updatedAt, doneAt: rec.doneAt });
+}
+function restoreSnapshot(rec, snap){
+  const o = JSON.parse(snap);
+  rec.fields = o.fields; rec.notes = o.notes; rec.updatedAt = o.updatedAt;
+  if (o.doneAt) rec.doneAt = o.doneAt; else delete rec.doneAt;
+}
+/* Apply a quick change to a record, then show what happened with Undo. */
+function quickChange(rec, message, change){
+  const snap = recordSnapshot(rec);
+  // In Check in, keep keyboard focus at the same place in the list (which
+  // is now the next item), so working down the list doesn't lose your spot.
+  const fromRow = document.activeElement && document.activeElement.closest && document.activeElement.closest('[data-checkin-index]');
+  const rowIndex = fromRow ? fromRow.dataset.checkinIndex : null;
+  change();
+  render();
+  if (rowIndex !== null){
+    const target = mainArea.querySelector('[data-checkin-index="' + rowIndex + '"] .checkin-actions button')
+      || mainArea.querySelector('[data-card-key="checkin"]');
+    if (target) try { target.focus({ preventScroll: true }); } catch(e){}
+  }
+  showToast(message, () => { restoreSnapshot(rec, snap); render(); showToast('Undone.'); });
+}
+let toastTimer = null;
+function showToast(text, undoFn){
+  let t = document.getElementById('toast');
+  if (!t){
+    t = el('div', 'toast'); t.id = 'toast';
+    t.setAttribute('role', 'status'); t.setAttribute('aria-live', 'polite');
+    document.body.appendChild(t);
+  }
+  t.innerHTML = '';
+  t.appendChild(el('span', '', text));
+  if (undoFn) t.appendChild(buttonEl('Undo', 'btn-text', () => { hideToast(); undoFn(); }));
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, undoFn ? 12000 : 3000);
+}
+function hideToast(){ const t = document.getElementById('toast'); if (t) t.classList.remove('show'); }
+
+/* ---------- Check in (Home) ----------
+   Asks for a status on anything that has passed: a due date (or, in a
+   Dated / scheduled module, the date itself) before today, or no change in
+   the Dashboard's "Gone quiet" number of days (same rules as the Dashboard:
+   List "Unclear" and a Next step of "—" / "None set" are left out of the
+   gone-quiet part). Done records never show. Each row answers in place. */
+function checkInItems(){
+  const today = localIsoDate(new Date());
+  const quietDays = dashDays('dashQuietDays', 21);
+  const cutoff = Date.now() - quietDays * 86400000;
+  const items = [];
+  state.modules.forEach(mod => {
+    if (mod.shape === 'notes' || mod.shape === 'files') return;
+    moduleRecords(mod.id).forEach(rec => {
+      if (isDone(rec)) return;
+      const due = dueValueOf(mod, rec);
+      const past = !!(due && due < today);
+      const ts = rec.updatedAt || rec.createdAt || 0;
+      const quiet = !!(ts && ts < cutoff && listValueOf(mod, rec) !== 'Unclear' && !nextIsPlaceholder(mod, rec));
+      if (past || quiet) items.push({ mod, rec, due, past, quiet, ts });
+    });
+  });
+  items.sort((a, b) => {
+    if (a.past !== b.past) return a.past ? -1 : 1;
+    if (a.past) return a.due < b.due ? -1 : a.due > b.due ? 1 : 0;
+    return a.ts - b.ts;
+  });
+  return items;
+}
+
+let checkInEditing = null; // { recId, kind: 'next' | 'date' } — the row with its small form open
+
+function renderCheckInCard(){
+  const items = checkInItems();
+  const first = items[0];
+  const preview = first
+    ? recordTitle(first.mod, first.rec) + (items.length > 1 ? ' — ' + (items.length - 1) + ' more' : '')
+    : 'Nothing to check';
+  return collapsibleCard('checkin', 'Check in', String(items.length), preview, (body) => {
+    if (!items.length){ body.appendChild(el('div', 'empty', 'Nothing to check — everything past its date has a status.')); return; }
+    body.appendChild(el('div', 'checkin-why', 'Past its date, or no change in ' + dashDays('dashQuietDays', 21) + ' days. What’s the status?'));
+    items.forEach((it, idx) => body.appendChild(checkInRow(it, idx)));
+  });
+}
+
+function checkInRow(it, idx){
+  const { mod, rec } = it;
+  const title = recordTitle(mod, rec);
+  const row = el('div', 'checkin-row');
+  row.dataset.checkinIndex = String(idx);
+
+  const top = el('div', '');
+  const dot = el('span', 'type-dot', '');
+  dot.style.background = colorForKey(mod.name); dot.style.display = 'inline-block'; dot.style.marginRight = '8px';
+  top.appendChild(dot);
+  const t = el('span', 'item-title', title);
+  makeActivatable(t, () => openRecordModal(mod, rec));
+  top.appendChild(t);
+  row.appendChild(top);
+
+  const why = [];
+  why.push(mod.name);
+  if (it.past) why.push((mod.shape === 'event' ? 'Was on ' : 'Was due ') + formatDate(it.due));
+  if (it.quiet && !it.past) why.push('No change since ' + formatDate(localIsoDate(new Date(it.ts))));
+  const next = nextValueOf(mod, rec);
+  if (next) why.push('Next: ' + next);
+  row.appendChild(el('div', 'checkin-why', why.join(' · ')));
+
+  const nf = nextFieldOf(mod);
+  const df = dueFieldOf(mod);
+  const editing = checkInEditing && checkInEditing.recId === rec.id ? checkInEditing.kind : null;
+
+  if (editing){
+    const form = el('div', 'checkin-form');
+    const input = document.createElement('input');
+    if (editing === 'next'){
+      input.type = 'text';
+      input.placeholder = 'What’s the next step now?';
+      input.setAttribute('aria-label', 'New next step for ' + title);
+    } else {
+      input.type = 'date';
+      input.value = (it.due && it.due >= localIsoDate(new Date())) ? it.due : '';
+      input.setAttribute('aria-label', 'New date for ' + title);
+    }
+    const save = () => {
+      const v = input.value.trim();
+      if (!v){ input.focus(); return; }
+      checkInEditing = null;
+      if (editing === 'next'){
+        const old = nextValueOf(mod, rec);
+        quickChange(rec, 'Next step updated: ' + title, () => {
+          if (old) addNoteLine(rec, 'Next step was: ' + old);
+          rec.fields[nf.id] = v;
+          rec.updatedAt = Date.now();
+        });
+      } else {
+        const old = rec.fields[df.id];
+        quickChange(rec, 'New date for ' + title + ': ' + formatDate(v), () => {
+          if (old) addNoteLine(rec, 'Date moved from ' + formatDate(old));
+          rec.fields[df.id] = v;
+          rec.updatedAt = Date.now();
+        });
+      }
+    };
+    const cancel = () => { checkInEditing = null; render(); };
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter'){ e.preventDefault(); save(); }
+      else if (e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); cancel(); }
+    };
+    form.appendChild(input);
+    const saveBtn = buttonEl('Save', 'btn-primary btn-sm', save);
+    saveBtn.setAttribute('aria-label', 'Save ' + (editing === 'next' ? 'next step' : 'date') + ' for ' + title);
+    form.appendChild(saveBtn);
+    form.appendChild(buttonEl('Cancel', 'btn-secondary btn-sm', cancel));
+    row.appendChild(form);
+    setTimeout(() => { if (input.isConnected) input.focus(); }, 0);
+    return row;
+  }
+
+  const actions = el('div', 'checkin-actions');
+  const add = (label, aria, fn, cls) => {
+    const b = buttonEl(label, (cls || 'btn-secondary') + ' btn-sm', fn);
+    b.setAttribute('aria-label', aria + ': ' + title);
+    actions.appendChild(b);
+  };
+  if (canMarkDone(mod) || mod.shape === 'checklist'){
+    add('Done', 'Mark done', () => quickChange(rec, 'Marked done: ' + title, () => setDone(rec, true)), 'btn-primary');
+  }
+  if (nf) add('New next step', 'New next step', () => { checkInEditing = { recId: rec.id, kind: 'next' }; render(); });
+  if (df) add(it.past ? 'New date' : 'Set a date', 'New date', () => { checkInEditing = { recId: rec.id, kind: 'date' }; render(); });
+  if (!it.past){
+    add('Still waiting', 'Still waiting, no change', () => quickChange(rec, 'Noted, still waiting: ' + title, () => {
+      addNoteLine(rec, 'Checked in: still waiting, no change');
+      rec.updatedAt = Date.now();
+    }));
+  }
+  add('Open', 'Open', () => openRecordModal(mod, rec), 'btn-text');
+  row.appendChild(actions);
+  return row;
 }
 
 /* Coming up and Next steps read every module, using the same field
@@ -1133,15 +1357,17 @@ function renderDashboard(){
     titleRow.appendChild(dot);
     titleRow.appendChild(document.createTextNode(mod.name));
     left.appendChild(titleRow);
+    // Counts are of open records; done ones are counted separately.
+    const open = recs.filter(r => !isDone(r));
+    const doneCount = recs.length - open.length;
     const lf = listFieldOf(mod);
-    if (lf){
-      const counts = (lf.options || []).map(opt => opt + ' ' + recs.filter(r => listValueOf(mod, r) === opt).length);
-      left.appendChild(el('div', 'card-preview', counts.join(' · ')));
-    }
+    const parts = lf ? (lf.options || []).map(opt => opt + ' ' + open.filter(r => listValueOf(mod, r) === opt).length) : [];
+    if (doneCount) parts.push('Done ' + doneCount);
+    if (parts.length) left.appendChild(el('div', 'card-preview', parts.join(' · ')));
     head.appendChild(left);
-    head.appendChild(el('div', 'card-count', String(recs.length)));
+    head.appendChild(el('div', 'card-count', String(open.length)));
     makeActivatable(head, () => { state.view = {type:'module', moduleId: mod.id}; render(); });
-    head.setAttribute('aria-label', 'Open ' + mod.name + ', ' + recs.length + ' record' + (recs.length === 1 ? '' : 's'));
+    head.setAttribute('aria-label', 'Open ' + mod.name + ', ' + open.length + ' open' + (doneCount ? ', ' + doneCount + ' done' : ''));
     card.appendChild(head);
     grid.appendChild(card);
   });
@@ -1158,7 +1384,7 @@ function renderDashboard(){
   const quiet = all.map(i => Object.assign({ ts: i.rec.updatedAt || i.rec.createdAt || 0 }, i))
     .filter(i => i.ts && i.ts < quietCutoff && !isDone(i.rec) && listValueOf(i.mod, i.rec) !== 'Unclear' && !nextIsPlaceholder(i.mod, i.rec))
     .sort((a,b) => a.ts - b.ts);
-  const nexts = all.filter(i => nextValueOf(i.mod, i.rec));
+  const nexts = all.filter(i => nextValueOf(i.mod, i.rec) && !isDone(i.rec));
 
   const preview = (list, emptyText) => list.length
     ? recordTitle(list[0].mod, list[0].rec) + (list.length > 1 ? ' — ' + (list.length - 1) + ' more' : '')
@@ -1315,6 +1541,8 @@ function renderTableView(mod, records, isEvent){
     const df = dateField(mod);
     if (df) recs.sort((a,b) => (a.fields[df.id]||'') < (b.fields[df.id]||'') ? -1 : 1);
   }
+  // Done records go to the bottom (stable, so the order above is kept).
+  if (canMarkDone(mod)) recs = recs.filter(r => !isDone(r)).concat(recs.filter(r => isDone(r)));
   const table = document.createElement('table');
   table.className = 'record-table';
   const thead = document.createElement('thead');
@@ -1326,7 +1554,9 @@ function renderTableView(mod, records, isEvent){
   const tbody = document.createElement('tbody');
   recs.forEach(rec => {
     const tr = document.createElement('tr');
-    mod.fields.forEach(f => {
+    const done = canMarkDone(mod) && isDone(rec);
+    if (done) tr.className = 'row-done';
+    mod.fields.forEach((f, fi) => {
       const td = document.createElement('td');
       if (f.type === 'link-one' || f.type === 'link-many'){
         td.textContent = linkFieldDisplay(f, rec);
@@ -1338,6 +1568,7 @@ function renderTableView(mod, records, isEvent){
         if (f.type === 'select' && !v) v = (f.options || [])[0];
         td.textContent = v || '—';
       }
+      if (done && fi === 0) td.appendChild(el('span', 'done-chip', 'Done'));
       tr.appendChild(td);
     });
     const noteTd = document.createElement('td');
@@ -1345,7 +1576,17 @@ function renderTableView(mod, records, isEvent){
     noteTd.textContent = rec.notes ? (rec.notes.slice(0,50) + (rec.notes.length > 50 ? '…' : '')) : '';
     tr.appendChild(noteTd);
     const actTd = document.createElement('td'); actTd.className = 'actions';
-    actTd.appendChild(iconBtn('Edit', () => openRecordModal(mod, rec)));
+    const title = recordTitle(mod, rec);
+    if (canMarkDone(mod)){
+      const db = done
+        ? iconBtn('Reopen', () => quickChange(rec, 'Reopened: ' + title, () => setDone(rec, false)))
+        : iconBtn('Done', () => quickChange(rec, 'Marked done: ' + title, () => setDone(rec, true)));
+      db.setAttribute('aria-label', (done ? 'Reopen: ' : 'Mark done: ') + title);
+      actTd.appendChild(db);
+    }
+    const eb = iconBtn('Edit', () => openRecordModal(mod, rec));
+    eb.setAttribute('aria-label', 'Edit: ' + title);
+    actTd.appendChild(eb);
     tr.appendChild(actTd);
     tbody.appendChild(tr);
   });
@@ -2164,6 +2405,17 @@ function buildRecordFooter(mod, rec, draft){
       closeModal(); render();
     }));
   }
+  if (rec && canMarkDone(mod)){
+    // Saves anything changed in the box, and marks it done (or reopens it).
+    const wasDone = isDone(rec);
+    buttons.push(buttonEl(wasDone ? 'Reopen' : 'Mark done', 'btn-secondary', async () => {
+      if (wasDone) delete draft.fields.done; else draft.fields.done = true;
+      await saveBtn.onclick();
+      if (rec.fields.done){ rec.doneAt = Date.now(); } else { delete rec.doneAt; }
+      saveState();
+      showToast((wasDone ? 'Reopened: ' : 'Marked done: ') + recordTitle(mod, rec));
+    }));
+  }
   buttons.push(buttonEl('Cancel', 'btn-secondary', closeModal));
   const saveBtn = buttonEl(rec ? 'Save' : 'Add', 'btn-primary', async () => {
     if (!rec && !draftHasContent(mod, draft)){
@@ -2428,16 +2680,7 @@ function checkScheduledExport(){
   if (Date.now() - last >= intervalMs) triggerExportDownload(true);
 }
 
-function showToast(text){
-  const t = document.createElement('div');
-  t.textContent = text;
-  t.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);' +
-    'background:var(--ink);color:var(--panel);padding:9px 16px;border-radius:20px;font-size:12.5px;' +
-    'box-shadow:0 8px 24px rgba(0,0,0,0.2);z-index:200;opacity:0;transition:opacity .2s;';
-  document.body.appendChild(t);
-  requestAnimationFrame(() => { t.style.opacity = '1'; });
-  setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 3000);
-}
+/* showToast(text, undoFn) is defined with the Done / Check in helpers. */
 
 /* Google's sign-in and API scripts load only when Google is set up: on
    page open if a Google Client ID is saved (for the Drive sync bar), or
@@ -3222,8 +3465,10 @@ async function syncModuleToSheets(mod){
       resource: { requests: [{ addSheet: { properties: { title: tabName } } }] },
     });
   }
-  const headers = mod.fields.map(f => f.label).concat('Notes');
-  const rows = moduleRecords(mod.id).map(rec => mod.fields.map(f => fieldValueForExport(f, rec)).concat(rec.notes || ''));
+  const withDone = canMarkDone(mod);
+  const headers = mod.fields.map(f => f.label).concat('Notes', withDone ? ['Done'] : []);
+  const rows = moduleRecords(mod.id).map(rec => mod.fields.map(f => fieldValueForExport(f, rec))
+    .concat(rec.notes || '', withDone ? [isDone(rec) ? 'Yes' : ''] : []));
   // Clear the tab first so rows for deleted records, and columns for
   // removed fields, don't linger below or beside the new data.
   await gapi.client.sheets.spreadsheets.values.clear({ spreadsheetId: ssId, range: "'" + tabName + "'", resource: {} });
@@ -3479,6 +3724,8 @@ footer{margin-top:20px;padding-top:20px;border-top:1px solid var(--line);color:v
       <p class="toc-label">Contents</p>
       <ol>
         <li><a href="#home">The Home page</a></li>
+        <li><a href="#checkin">Check in &amp; marking done</a></li>
+        <li><a href="#review">Reviewing with Claude</a></li>
         <li><a href="#dashboard">The Dashboard</a></li>
         <li><a href="#modules">Modules &amp; the Library</a></li>
         <li><a href="#records">Records &amp; notes</a></li>
@@ -3499,8 +3746,34 @@ footer{margin-top:20px;padding-top:20px;border-top:1px solid var(--line);color:v
       <section id="home">
         <p class="sec-num">01</p>
         <h2>The Home page</h2>
-        <p>Four cards, deliberately not a dashboard trying to show everything: <b>Quick capture</b> (see below), and three collapsed cards — <b>Coming up</b> (every record in any module with a due date and not done, soonest first; a date that has already passed stays at the top marked "was due", except in Dated / scheduled modules, where a past appointment simply drops off), <b>Next steps</b> (unticked items from modules made with the Next Steps template — tick them done right on the card — plus every record in any other module with a Next step filled in), and <b>Unanswered questions</b> (open items from modules made with the Unanswered Questions template). Coming up and Next steps find the due date and next step the same way the Dashboard does — see "Which fields the Dashboard reads". Click a card's header to expand it into the full list; click a row's title to open that record.</p>
+        <p>Five cards, deliberately not a dashboard trying to show everything: <b>Quick capture</b> (see below), and four collapsed cards — <b>Check in</b> (things past their date or gone quiet, each with buttons to give a status; see the next section), <b>Coming up</b> (every record in any module with a due date and not done, soonest first; a date that has already passed stays at the top marked "was due", except in Dated / scheduled modules, where a past appointment simply drops off), <b>Next steps</b> (unticked items from modules made with the Next Steps template — tick them done right on the card — plus every record in any other module with a Next step filled in), and <b>Unanswered questions</b> (open items from modules made with the Unanswered Questions template). Coming up and Next steps find the due date and next step the same way the Dashboard does — see "Which fields the Dashboard reads". Click a card's header to expand it into the full list; click a row's title to open that record.</p>
         <p>A bare count is avoided on purpose — you'll always see the soonest item alongside the number, not just a number with no content behind it.</p>
+      </section>
+
+      <section id="checkin">
+        <p class="sec-num">01a</p>
+        <h2>Check in &amp; marking done</h2>
+        <p><b>Check in</b> is the first collapsed card on Home. It lists every open record that has passed its date — a due date before today, or in a Dated / scheduled module the date itself — and every record that hasn't changed in the Dashboard's "Gone quiet" number of days (21 to start with; same rules as the Dashboard). Past-due items come first, oldest first. Each row has buttons that answer right there:</p>
+        <ul class="plain">
+          <li><b>Done</b> — the item is finished. It drops off Home, the Dashboard's lists and Check in, and stays in its module, faded at the bottom.</li>
+          <li><b>New next step</b> — type what's next and press Save (or Enter). The old next step is added to the record's notes with today's date, so nothing is lost. The item stays open.</li>
+          <li><b>New date</b> / <b>Set a date</b> — pick a new date. The old date is noted the same way.</li>
+          <li><b>Still waiting</b> — for something that's quiet but not past due: notes "checked in, no change" with today's date, which takes it off the list for another round of days.</li>
+          <li><b>Open</b> — the full record, to change anything else.</li>
+        </ul>
+        <p>Every quick change shows a short note at the bottom of the screen with <b>Undo</b>.</p>
+        <p>In table and Dated / scheduled modules, each row also has <b>Done</b> (or <b>Reopen</b>) next to Edit, and the record box has <b>Mark done</b> / <b>Reopen</b>, which also saves anything you changed in the box. Done records stay in the module, faded and at the bottom; delete one from its box (Edit → Delete) when you no longer want it. Checklist modules keep their tick boxes, which mean the same thing. Sheets sync adds a Done column.</p>
+      </section>
+
+      <section id="review">
+        <p class="sec-num">01a+</p>
+        <h2>Reviewing with Claude</h2>
+        <p>Everything in Check in is a plain button labelled with the item's name (for example "Mark done: Coursera account"), and nothing opens a browser pop-up, so Claude in Chrome's sidebar can work through it with you. A routine that works:</p>
+        <ul class="plain">
+          <li>Open Home, open Check in, and ask Claude to go through it with you one item at a time: read the item, ask you for its status, and press the matching button.</li>
+          <li>To add something new, tell Claude which module it goes in; it uses <b>+ Add record</b> on that module's page.</li>
+          <li>Changes are saved in this browser straight away. Export a backup in Settings now and then (or turn on automatic export).</li>
+        </ul>
       </section>
 
       <section id="dashboard">
@@ -3512,7 +3785,7 @@ footer{margin-top:20px;padding-top:20px;border-top:1px solid var(--line);color:v
           <li><b>Overdue</b> — due date before today and not done. Oldest first.</li>
           <li><b>Due soon</b> — due date from today to <i>N</i> days ahead (14 to start with), not done. Soonest first.</li>
           <li><b>Gone quiet</b> — not changed in <i>M</i> days (21 to start with). Leaves out done records, records whose List is Unclear, and records whose Next step is "—" or "None set". Oldest first.</li>
-          <li><b>Next steps</b> — every record with a Next step filled in, grouped by module. A Next step of "—" or "None set" counts as empty.</li>
+          <li><b>Next steps</b> — every record that isn't done with a Next step filled in, grouped by module. A Next step of "—" or "None set" counts as empty.</li>
         </ul>
         <p>Each row shows the record's title, its module, its due date and its next step. Tap the title to open the record. Change <i>N</i> and <i>M</i> at the top of the Dashboard; they're saved on this device only, like Settings, and don't go into a backup.</p>
         <h3>Which fields the Dashboard reads</h3>
@@ -3521,7 +3794,7 @@ footer{margin-top:20px;padding-top:20px;border-top:1px solid var(--line);color:v
           <li><b>Due date</b> — a field with the id <code>due</code>; if there isn't one, the module's first Date field (so Appointments works as-is).</li>
           <li><b>Next step</b> — a field with the id <code>next</code>, or labelled "Next step" (any capitals).</li>
           <li><b>List</b> — a Choice list field with the id <code>list</code>, or labelled "List". A record with nothing picked counts as the first choice, the same as the form shows.</li>
-          <li><b>Done</b> — the record's <code>done</code> checkbox is ticked (as in checklist modules).</li>
+          <li><b>Done</b> — the record is marked done: ticked in a checklist module, or Done / Mark done in a table or Dated / scheduled module. Area cards count open records and show done ones separately ("Done 3"); done records are left out of every list.</li>
         </ul>
         <p>"Changed" means the last time the record was saved. Only templates set ids like <code>due</code> or <code>done</code>; a field you add yourself gets a random id, so for those the label is what counts — and its Due date is simply the module's first Date field.</p>
       </section>
