@@ -227,6 +227,23 @@ items (tickable on the card, as before) plus every not-done record
 elsewhere whose Next step is set. Unanswered questions is still
 template-only: there's no general field convention for "an open
 question" to read from other modules.
+
+**Check in** is a fifth Home card, first after Quick capture. It asks for
+a status on open records that have passed their date (due date before
+today; in a Dated / scheduled module, the date itself) or gone quiet
+(Dashboard rules and its M days). Notes and file modules are left out.
+Each row answers in place — Done, New next step, New date / Set a date,
+Still waiting (quiet items only), Open — with small inline forms instead
+of browser pop-ups (prompt/confirm would block Claude in Chrome, which is
+meant to drive this list with the person). Replaced next steps and moved
+dates are written to the record's notes with today's date, so history
+isn't lost. Every quick change offers Undo.
+
+**Done** for table and Dated / scheduled modules uses the same
+`rec.fields.done` flag checklists use (plus `rec.doneAt`). Done records
+stay in their module, faded and sorted last, and are deleted from there;
+everything else (Home, Dashboard lists, Check in) leaves them out, and
+Dashboard area cards count open records with done ones as "Done N".
 - **Unanswered Questions** — things asked but not yet resolved (the
   personal-organizer analog of PM's Open Items / an RFI: a question that
   stays open until someone answers it, not until a date passes). This is
